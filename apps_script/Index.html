@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ms">
+  <head>
+    <base target="_top">
+    <meta charset="utf-8">
+    <!--
+      e-PANTAU MDJ - Papan pemuka web (HtmlService)
+
+      Served by doGet() in Code.gs. Talks to the server with
+      google.script.run.api({action, token, params}) - the same actions the
+      Flutter app calls over POST, so permissions are identical.
+
+      Files:  Index.html (structure)  +  Styles.html (CSS)  +  App.html (JavaScript)
+    -->
+    <?!= include_('Styles'); ?>
+  </head>
+  <body>
+    <!-- ============ Log masuk ============ -->
+    <section id="view-login" class="auth" hidden>
+      <div class="auth-card">
+        <div class="brand-stripe"></div>
+        <div class="auth-head">
+          <div class="logo">e</div>
+          <div>
+            <h1>e-PANTAU MDJ</h1>
+            <p>Sistem Pemantauan Tugasan dan Rondaan Berjadual<br>Majlis Daerah Jelebu</p>
+          </div>
+        </div>
+        <form id="login-form" class="form" autocomplete="on">
+          <label>E-mel
+            <input id="login-email" type="email" required autocomplete="username">
+          </label>
+          <label>Kata laluan
+            <input id="login-password" type="password" required autocomplete="current-password">
+          </label>
+          <p id="login-error" class="error" role="alert" hidden></p>
+          <button type="submit" class="btn primary block">Log Masuk</button>
+          <button type="button" class="btn ghost block" data-action="show-forgot">Lupa kata laluan?</button>
+        </form>
+        <p class="muted small center">Pegawai lapangan: sila gunakan aplikasi mudah alih e-PANTAU untuk menghantar laporan.</p>
+      </div>
+    </section>
+
+    <!-- ============ Lupa kata laluan ============ -->
+    <section id="view-forgot" class="auth" hidden>
+      <div class="auth-card">
+        <div class="brand-stripe"></div>
+        <h2>Lupa Kata Laluan</h2>
+        <form id="forgot-request-form" class="form">
+          <p class="muted" style="margin:0">Masukkan e-mel akaun anda. Kod 6 digit akan dihantar ke e-mel tersebut.</p>
+          <label>E-mel
+            <input id="fg-email" type="email" required autocomplete="username">
+          </label>
+          <p id="fg-request-error" class="error" role="alert" hidden></p>
+          <button type="submit" class="btn primary block">Hantar Kod</button>
+        </form>
+        <form id="forgot-confirm-form" class="form" hidden>
+          <p class="notice" id="fg-sent" style="margin:0"></p>
+          <label>Kod 6 digit
+            <input id="fg-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code">
+          </label>
+          <label>Kata laluan baharu (sekurang-kurangnya 8 aksara, huruf dan nombor)
+            <input id="fg-new" type="password" required minlength="8" autocomplete="new-password">
+          </label>
+          <label>Sahkan kata laluan baharu
+            <input id="fg-confirm" type="password" required minlength="8" autocomplete="new-password">
+          </label>
+          <p id="fg-confirm-error" class="error" role="alert" hidden></p>
+          <button type="submit" class="btn primary block">Tetapkan Kata Laluan</button>
+          <button type="button" class="btn ghost block" data-action="forgot-resend">Hantar kod baharu</button>
+        </form>
+        <button type="button" class="btn ghost block" data-action="show-login" style="margin-bottom:16px">Kembali ke log masuk</button>
+      </div>
+    </section>
+
+    <!-- ============ Tukar kata laluan (wajib) ============ -->
+    <section id="view-password" class="auth" hidden>
+      <div class="auth-card">
+        <div class="brand-stripe"></div>
+        <h2>Tukar Kata Laluan</h2>
+        <p class="muted">Anda perlu menukar kata laluan sebelum meneruskan.</p>
+        <form id="password-form" class="form">
+          <label>Kata laluan semasa
+            <input id="pw-current" type="password" required autocomplete="current-password">
+          </label>
+          <label>Kata laluan baharu (sekurang-kurangnya 8 aksara, huruf dan nombor)
+            <input id="pw-new" type="password" required minlength="8" autocomplete="new-password">
+          </label>
+          <label>Sahkan kata laluan baharu
+            <input id="pw-confirm" type="password" required minlength="8" autocomplete="new-password">
+          </label>
+          <p id="pw-error" class="error" role="alert" hidden></p>
+          <button type="submit" class="btn primary block">Simpan</button>
+          <button type="button" class="btn ghost block" data-action="logout">Log Keluar</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ============ Aplikasi ============ -->
+    <div id="view-app" hidden>
+      <header class="hero">
+        <div class="brand-stripe"></div>
+        <div class="hero-inner">
+          <div class="hero-title">
+            <div class="logo">e</div>
+            <div>
+              <h1>e-PANTAU MDJ</h1>
+              <p>Majlis Daerah Jelebu</p>
+            </div>
+          </div>
+          <div class="hero-user">
+            <div class="hero-user-text">
+              <strong id="user-name"></strong>
+              <span id="user-role"></span>
+            </div>
+            <button type="button" class="btn on-dark" data-action="logout">Log Keluar</button>
+          </div>
+        </div>
+        <nav id="tabs" class="tabs" role="tablist"></nav>
+      </header>
+
+      <main class="container">
+        <!-- Ringkasan -->
+        <section id="tab-dashboard" class="tab" hidden>
+          <div class="toolbar">
+            <label>Dari <input type="date" id="dash-from"></label>
+            <label>Hingga <input type="date" id="dash-to"></label>
+            <label class="unit-filter">Jabatan <select id="dash-unit"></select></label>
+            <button type="button" class="btn primary" id="dash-refresh">Papar</button>
+          </div>
+          <div id="dash-body"></div>
+        </section>
+
+        <!-- Tugasan -->
+        <section id="tab-tasks" class="tab" hidden>
+          <div class="toolbar">
+            <label>Status
+              <select id="task-status">
+                <option value="">Semua</option>
+                <option value="pending">Belum selesai</option>
+                <option value="inProgress">Sedang dilaksana</option>
+                <option value="late">Lewat</option>
+                <option value="completed">Selesai</option>
+                <option value="cancelled">Dibatalkan</option>
+              </select>
+            </label>
+            <label>Dari <input type="date" id="task-from"></label>
+            <label>Hingga <input type="date" id="task-to"></label>
+            <label class="unit-filter">Jabatan <select id="task-unit"></select></label>
+            <label class="grow">Cari <input type="search" id="task-search" placeholder="Tajuk, lokasi atau pegawai"></label>
+            <button type="button" class="btn primary" id="task-refresh">Papar</button>
+          </div>
+          <div id="tasks-body"></div>
+        </section>
+
+        <!-- Isu susulan -->
+        <section id="tab-issues" class="tab" hidden>
+          <div class="toolbar">
+            <label>Status
+              <select id="issue-status">
+                <option value="open,inProgress">Belum selesai</option>
+                <option value="open">Belum diambil tindakan</option>
+                <option value="inProgress">Dalam tindakan</option>
+                <option value="resolved">Selesai</option>
+                <option value="">Semua</option>
+              </select>
+            </label>
+            <button type="button" class="btn primary" id="issue-refresh">Papar</button>
+          </div>
+          <div id="issues-body"></div>
+        </section>
+
+        <!-- Laporan pemeriksaan -->
+        <section id="tab-reports" class="tab" hidden>
+          <div class="toolbar">
+            <label>Dari <input type="date" id="rep-from"></label>
+            <label>Hingga <input type="date" id="rep-to"></label>
+            <button type="button" class="btn primary" id="rep-refresh">Papar</button>
+          </div>
+          <div id="reports-body"></div>
+        </section>
+
+        <!-- Arahan baharu -->
+        <section id="tab-directive" class="tab" hidden>
+          <div class="panel narrow">
+            <h2>Arahan / Tugasan Baharu</h2>
+            <p class="muted">Pegawai akan menerima notifikasi dalam aplikasi e-PANTAU.</p>
+            <form id="directive-form" class="form">
+              <label>Tajuk tugasan *
+                <input id="dir-title" required maxlength="200">
+              </label>
+              <label>Keterangan
+                <textarea id="dir-desc" rows="3" maxlength="2000"></textarea>
+              </label>
+              <div class="row">
+                <label>Pegawai *
+                  <select id="dir-officer" required></select>
+                </label>
+                <label>Lokasi pemantauan
+                  <select id="dir-site"></select>
+                </label>
+              </div>
+              <div class="row">
+                <label>Tarikh &amp; masa akhir *
+                  <input id="dir-due" type="datetime-local" required>
+                </label>
+                <label>Keutamaan
+                  <select id="dir-priority">
+                    <option value="">Lalai</option>
+                    <option value="high">Tinggi</option>
+                    <option value="medium">Sederhana</option>
+                    <option value="low">Rendah</option>
+                  </select>
+                </label>
+              </div>
+              <label class="check"><input type="checkbox" id="dir-photo" checked> Wajib laporan bergambar dan lokasi GPS</label>
+              <p id="dir-error" class="error" role="alert" hidden></p>
+              <button type="submit" class="btn primary">Hantar Arahan</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- Tugasan saya (pegawai) -->
+        <section id="tab-mytasks" class="tab" hidden>
+          <div class="notice">
+            Untuk memulakan pemantauan, mengambil gambar dan menghantar laporan, sila gunakan
+            <strong>aplikasi mudah alih e-PANTAU</strong>. Halaman ini untuk semakan sahaja.
+          </div>
+          <div id="mytasks-body"></div>
+        </section>
+      </main>
+
+      <footer class="container footer muted small">
+        e-PANTAU MDJ &middot; Majlis Daerah Jelebu &middot; <span id="footer-time"></span>
+      </footer>
+    </div>
+
+    <!-- Butiran tugasan / dialog -->
+    <div id="modal" class="modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-head">
+          <h2 id="modal-title"></h2>
+          <button type="button" class="icon-btn" data-action="close-modal" aria-label="Tutup">&times;</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="loading" class="loading" hidden><div class="spinner"></div></div>
+    <div id="toast" class="toast" role="status" hidden></div>
+
+    <?!= include_('App'); ?>
+  </body>
+</html>

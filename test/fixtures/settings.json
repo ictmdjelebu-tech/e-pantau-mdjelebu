@@ -1,0 +1,17 @@
+{
+  "allowMockLocations": false,
+  "editWindowHours": 15,
+  "checkinRadiusMeters": 500,
+  "autoClockOut": false,
+  "checkinReminders": true,
+  "checkoutReminders": true,
+  "locationUpdateReminders": false,
+  "workStartTime": "08:00",
+  "gracePeriodMinutes": 10,
+  "defaultDueTime": "17:00",
+  "reminderHoursBefore": 2,
+  "generateDaysAhead": 7,
+  "defaultSiteRadiusMeters": 200,
+  "emailNotifications": true,
+  "sessionDays": 60
+}

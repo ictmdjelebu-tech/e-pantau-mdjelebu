@@ -1,0 +1,19 @@
+{
+  "token": "eb9dfa38-4db5-4d13-9fde-99effc13cf2bb9487818-8059-415d-ae00-9c03347e6168",
+  "user": {
+    "id": "c575907fbd0e4eaa9890",
+    "email": "ahmad@demo.mdj",
+    "name": "Ahmad bin Ali",
+    "phoneNumber": null,
+    "role": "officer",
+    "unitId": "7ec34e8894944ddbbc2a",
+    "employeeId": null,
+    "designation": "Penolong Pegawai Kesihatan",
+    "photoUrl": null,
+    "isActive": true,
+    "lastLocation": null,
+    "mustChangePassword": false,
+    "createdAt": "2026-10-26T02:00:00.068Z",
+    "updatedAt": "2026-10-26T02:00:00.068Z"
+  }
+}

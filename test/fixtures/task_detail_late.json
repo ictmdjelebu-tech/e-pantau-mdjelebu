@@ -1,0 +1,73 @@
+{
+  "task": {
+    "id": "b84e17b6b97f4e0599bc",
+    "source": "directive",
+    "scheduleId": null,
+    "title": "Periksa longkang",
+    "category": null,
+    "description": null,
+    "siteId": null,
+    "siteName": null,
+    "locationDescription": null,
+    "unitId": "7ec34e8894944ddbbc2a",
+    "assignedTo": "c575907fbd0e4eaa9890",
+    "assignedToName": "Ahmad bin Ali",
+    "assignedBy": "401186725f0c497e8a61",
+    "assignedByName": "Ketua Jabatan Kesihatan",
+    "assignedByRole": "head_of_unit",
+    "priority": "medium",
+    "taskType": "general",
+    "status": "late",
+    "scheduledDate": "2026-10-26",
+    "startAt": "2026-10-26T02:00:00.102Z",
+    "dueDate": "2026-10-27T02:00:00.109Z",
+    "completedAt": null,
+    "completedLate": false,
+    "completionNotes": null,
+    "reportId": null,
+    "requirePhoto": false,
+    "minPhotos": 0,
+    "requireGps": false,
+    "reminderSentAt": null,
+    "lateNotifiedAt": "2026-10-28T02:00:00.116Z",
+    "progressUpdates": [
+      {
+        "timestamp": "2026-10-26T02:00:00.107Z",
+        "status": "late",
+        "notes": "Tarikh akhir tamat tanpa laporan",
+        "updatedBy": "system"
+      },
+      {
+        "timestamp": "2026-10-26T02:00:00.110Z",
+        "status": "late",
+        "notes": "Dijadualkan semula ke 27/10/2026, 10.00 AM. Sebab: Mesyuarat rasmi",
+        "updatedBy": "401186725f0c497e8a61"
+      },
+      {
+        "timestamp": "2026-10-28T02:00:00.117Z",
+        "status": "late",
+        "notes": "Tarikh akhir tamat tanpa laporan",
+        "updatedBy": "system"
+      }
+    ],
+    "attachments": [],
+    "createdAt": "2026-10-26T02:00:00.102Z",
+    "updatedAt": "2026-10-28T02:00:00.117Z"
+  },
+  "report": null,
+  "issues": [],
+  "changes": [
+    {
+      "id": "aab53156ae6f4865928f",
+      "entity": "task",
+      "entityId": "b84e17b6b97f4e0599bc",
+      "action": "reschedule",
+      "fromValue": "27/10/2026, 10.00 AM",
+      "toValue": "27/10/2026, 10.00 AM",
+      "reason": "Mesyuarat rasmi",
+      "byUserId": "401186725f0c497e8a61",
+      "byName": "Ketua Jabatan Kesihatan",
+      "createdAt": "2026-10-26T02:00:00.110Z"
+    }
+  ]
+}

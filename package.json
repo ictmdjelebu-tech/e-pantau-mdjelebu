@@ -1,0 +1,9 @@
+{
+  "name": "epantau-mdj-backend-tools",
+  "private": true,
+  "description": "Test and deploy shortcuts for the e-PANTAU MDJ Apps Script backend (the app itself is Flutter).",
+  "scripts": {
+    "test": "node apps_script_tests/run.js && node apps_script_tests/security_ops.js",
+    "fixtures": "node apps_script_tests/export_fixtures.js"
+  }
+}

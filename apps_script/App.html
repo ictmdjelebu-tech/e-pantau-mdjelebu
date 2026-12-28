@@ -1,0 +1,880 @@
+<script>
+  /*
+   * e-PANTAU MDJ - web dashboard logic.
+   *
+   * Every server call goes through call(action, params), which runs
+   *   google.script.run.api({ action, token, params })
+   * on the server (Code.gs -> handle_). The server checks the login token and the
+   * user's role for every action, exactly as it does for the Flutter app, so this
+   * page cannot do anything the user's role does not allow.
+   */
+  (function () {
+    'use strict';
+
+    var TZ = 'Asia/Kuala_Lumpur';
+    var TOKEN_KEY = 'epantau_token';
+    var ROLE_LABELS = { admin: 'Pentadbir Sistem', ydp: 'Yang Dipertua', head_of_unit: 'Ketua Jabatan', officer: 'Pegawai' };
+    var MANAGER_ROLES = ['admin', 'ydp', 'head_of_unit'];
+    var OPEN_STATUSES = ['pending', 'inProgress', 'late'];
+
+    var state = { token: null, user: null, units: [], unitNames: {}, tab: null, tasks: [], officers: null, sites: null, loaded: {} };
+
+    // ------------------------------------------------------------------ helpers
+
+    function $(id) { return document.getElementById(id); }
+
+    function esc(v) {
+      return String(v === null || v === undefined ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    // Only allow http(s) links/images coming from data.
+    function safeUrl(u) {
+      return /^https:\/\//i.test(String(u || '')) ? String(u) : '';
+    }
+
+    function store(key, value) {
+      try {
+        if (value === null) window.localStorage.removeItem(key);
+        else window.localStorage.setItem(key, value);
+      } catch (e) { /* storage blocked: stay logged in for this page only */ }
+    }
+
+    function load(key) {
+      try { return window.localStorage.getItem(key); } catch (e) { return null; }
+    }
+
+    function ymd(date) {
+      // en-CA formats as YYYY-MM-DD
+      return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+    }
+
+    function today() { return ymd(new Date()); }
+
+    function firstOfMonth() { return today().slice(0, 8) + '01'; }
+
+    function addDays(ymdStr, n) {
+      var d = new Date(ymdStr + 'T12:00:00+08:00');
+      d.setUTCDate(d.getUTCDate() + n);
+      return ymd(d);
+    }
+
+    function fmt(iso) {
+      if (!iso) return '-';
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return esc(iso);
+      return new Intl.DateTimeFormat('ms-MY', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(d);
+    }
+
+    function fmtDate(ymdStr) {
+      if (!ymdStr) return '-';
+      return new Intl.DateTimeFormat('ms-MY', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(ymdStr + 'T12:00:00+08:00'));
+    }
+
+    function badge(text, tone) { return '<span class="badge b-' + tone + '">' + esc(text) + '</span>'; }
+
+    function isManager() { return state.user && MANAGER_ROLES.indexOf(state.user.role) !== -1; }
+
+    function seesAllUnits() { return state.user && (state.user.role === 'admin' || state.user.role === 'ydp'); }
+
+    function canManageUnit(unitId) {
+      if (seesAllUnits()) return true;
+      return state.user.role === 'head_of_unit' && !!unitId && unitId === state.user.unitId;
+    }
+
+    function unitName(id) { return state.unitNames[id] || '-'; }
+
+    // ------------------------------------------------------------------ server calls
+
+    var pending = 0;
+    function busy(on) {
+      pending += on ? 1 : -1;
+      $('loading').hidden = pending <= 0;
+    }
+
+    function call(action, params) {
+      return new Promise(function (resolve, reject) {
+        busy(true);
+        google.script.run
+          .withSuccessHandler(function (res) {
+            busy(false);
+            if (res && res.ok) return resolve(res.data);
+            var err = new Error((res && res.error) || 'Ralat tidak diketahui.');
+            err.code = res && res.code;
+            if (err.code === 'AUTH' && action !== 'auth.login') {
+              signedOut();
+              toast(err.message, true);
+            }
+            reject(err);
+          })
+          .withFailureHandler(function (e) {
+            busy(false);
+            reject(new Error('Tiada sambungan ke pelayan. Sila cuba lagi. (' + ((e && e.message) || e) + ')'));
+          })
+          .api({ action: action, token: state.token, params: params || {} });
+      });
+    }
+
+    var toastTimer = null;
+    function toast(msg, isError) {
+      var el = $('toast');
+      el.textContent = msg;
+      el.className = 'toast' + (isError ? ' err' : '');
+      el.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { el.hidden = true; }, isError ? 6000 : 3500);
+    }
+
+    function showError(el, err) {
+      el.textContent = err && err.message ? err.message : String(err);
+      el.hidden = false;
+    }
+
+    function stamp() { $('footer-time').textContent = 'Dikemas kini ' + fmt(new Date().toISOString()); }
+
+    // ------------------------------------------------------------------ views
+
+    function showView(name) {
+      ['login', 'forgot', 'password', 'app'].forEach(function (v) { $('view-' + v).hidden = v !== name; });
+    }
+
+    // ------------------------------------------------------------------ Lupa kata laluan
+
+    function showForgot() {
+      $('fg-email').value = $('login-email').value.trim();
+      $('forgot-request-form').hidden = false;
+      $('forgot-confirm-form').hidden = true;
+      $('fg-request-error').hidden = true;
+      showView('forgot');
+      $('fg-email').focus();
+    }
+
+    function requestResetCode() {
+      var err = $('fg-request-error');
+      err.hidden = true;
+      var email = $('fg-email').value.trim();
+      if (!email) {
+        showError(err, 'Sila masukkan e-mel.');
+        return;
+      }
+      call('auth.requestReset', { email: email }).then(function (res) {
+        $('fg-sent').textContent = 'Jika ' + email + ' berdaftar, kod telah dihantar ke e-mel tersebut. Kod sah selama ' + res.minutes + ' minit. Semak juga folder Spam.';
+        $('forgot-request-form').hidden = true;
+        $('forgot-confirm-form').hidden = false;
+        $('fg-confirm-error').hidden = true;
+        $('fg-code').value = '';
+        $('fg-code').focus();
+      }).catch(function (x) { showError(err, x); });
+    }
+
+    function passwordProblem(pw) {
+      if (pw.length < 8) return 'Kata laluan mestilah sekurang-kurangnya 8 aksara.';
+      if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) return 'Kata laluan mesti mengandungi huruf dan nombor.';
+      return '';
+    }
+
+    function signedOut() {
+      state.token = null;
+      state.user = null;
+      state.loaded = {};
+      state.officers = null;
+      state.sites = null;
+      store(TOKEN_KEY, null);
+      closeModal();
+      showView('login');
+    }
+
+    function signedIn(user) {
+      state.user = user;
+      if (user.mustChangePassword) {
+        showView('password');
+        return;
+      }
+      $('user-name').textContent = user.name || user.email;
+      $('user-role').textContent = ROLE_LABELS[user.role] || user.role;
+      buildTabs();
+      showView('app');
+      var units = seesAllUnits() || state.user.role === 'head_of_unit' ? call('units.list', { includeInactive: true }) : Promise.resolve([]);
+      units.then(function (list) {
+        state.units = list || [];
+        state.unitNames = {};
+        state.units.forEach(function (u) { state.unitNames[u.id] = u.name; });
+        fillUnitFilters();
+      }).catch(function () { /* filters stay empty */ }).then(function () {
+        openTab(state.tab && tabAllowed(state.tab) ? state.tab : tabsForRole()[0].id);
+      });
+    }
+
+    function tabsForRole() {
+      if (isManager()) {
+        return [
+          { id: 'dashboard', label: 'Ringkasan' },
+          { id: 'tasks', label: 'Tugasan' },
+          { id: 'issues', label: 'Isu Susulan' },
+          { id: 'reports', label: 'Laporan' },
+          { id: 'directive', label: 'Arahan Baharu' },
+        ];
+      }
+      return [
+        { id: 'mytasks', label: 'Tugasan Saya' },
+        { id: 'issues', label: 'Isu Susulan' },
+      ];
+    }
+
+    function tabAllowed(id) { return tabsForRole().some(function (t) { return t.id === id; }); }
+
+    function buildTabs() {
+      $('tabs').innerHTML = tabsForRole().map(function (t) {
+        return '<button type="button" class="tab-btn" role="tab" data-tab="' + t.id + '" aria-selected="false">' + esc(t.label) + '</button>';
+      }).join('');
+    }
+
+    function openTab(id) {
+      state.tab = id;
+      document.querySelectorAll('.tab').forEach(function (s) { s.hidden = s.id !== 'tab-' + id; });
+      document.querySelectorAll('.tab-btn').forEach(function (b) { b.setAttribute('aria-selected', b.getAttribute('data-tab') === id ? 'true' : 'false'); });
+      if (!state.loaded[id]) {
+        state.loaded[id] = true;
+        ({ dashboard: loadDashboard, tasks: loadTasks, issues: loadIssues, reports: loadReports, directive: loadDirectiveForm, mytasks: loadMyTasks }[id] || function () {})();
+      }
+    }
+
+    function fillUnitFilters() {
+      var show = seesAllUnits();
+      document.querySelectorAll('.unit-filter').forEach(function (l) { l.hidden = !show; });
+      if (!show) return;
+      var opts = '<option value="">Semua jabatan</option>' + state.units.map(function (u) {
+        return '<option value="' + esc(u.id) + '">' + esc(u.name) + (u.isActive ? '' : ' (tidak aktif)') + '</option>';
+      }).join('');
+      $('dash-unit').innerHTML = opts;
+      $('task-unit').innerHTML = opts;
+    }
+
+    // ------------------------------------------------------------------ task helpers
+
+    function taskBadge(t) {
+      if (t.status === 'completed') return t.completedLate ? badge('SELESAI LEWAT', 'orange') : badge('SELESAI', 'green');
+      if (t.status === 'late') return badge('LEWAT', 'red');
+      if (t.status === 'cancelled') return badge('DIBATALKAN', 'grey');
+      if (t.startAt && t.startAt > new Date().toISOString()) return badge('AKAN DATANG', 'indigo');
+      if (t.status === 'inProgress') return badge('SEDANG DILAKSANA', 'blue');
+      return badge('BELUM SELESAI', 'amber');
+    }
+
+    function ydpTag(t) {
+      return t.source === 'directive' && t.assignedByRole === 'ydp' ? ' ' + badge('ARAHAN YDP', 'ydp') : '';
+    }
+
+    function taskItem(t) {
+      return '<div class="item click" data-action="open-task" data-id="' + esc(t.id) + '" tabindex="0">' +
+        '<div class="item-head"><div class="item-title">' + esc(t.title) + ydpTag(t) + '</div>' + taskBadge(t) + '</div>' +
+        '<div class="meta"><span>Tarikh akhir: ' + fmt(t.dueDate) + '</span>' +
+        (t.siteName ? '<span>' + esc(t.siteName) + '</span>' : '') +
+        (isManager() ? '<span>' + esc(t.assignedToName || '-') + '</span>' : '') + '</div></div>';
+    }
+
+    function list(items, render, emptyText) {
+      if (!items || !items.length) return '<div class="empty">' + esc(emptyText || 'Tiada rekod.') + '</div>';
+      return '<div class="list">' + items.map(render).join('') + '</div>';
+    }
+
+    // ------------------------------------------------------------------ Ringkasan
+
+    function loadDashboard() {
+      if (!$('dash-from').value) $('dash-from').value = firstOfMonth();
+      if (!$('dash-to').value) $('dash-to').value = today();
+      var params = { from: $('dash-from').value, to: $('dash-to').value };
+      if (seesAllUnits() && $('dash-unit').value) params.unitId = $('dash-unit').value;
+      call('dashboard.summary', params).then(renderDashboard).catch(function (e) {
+        $('dash-body').innerHTML = '<p class="error">' + esc(e.message) + '</p>';
+      });
+    }
+
+    function pct(v) { return v === null || v === undefined ? '-' : v + '%'; }
+
+    function complianceBar(rate) {
+      if (rate === null || rate === undefined) return '<span class="muted">-</span>';
+      var cls = rate >= 80 ? '' : rate >= 50 ? 'mid' : 'low';
+      return '<div style="display:flex;align-items:center;gap:8px"><div class="bar" style="flex:1"><span class="' + cls + '" style="width:' + Math.max(0, Math.min(100, rate)) + '%"></span></div><span class="num">' + rate + '%</span></div>';
+    }
+
+    function tile(label, value, sub, tone) {
+      return '<div class="tile ' + (tone || '') + '"><div class="label">' + esc(label) + '</div><div class="value">' + esc(value) + '</div>' + (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') + '</div>';
+    }
+
+    function renderDashboard(s) {
+      var t = s.totals;
+      var d = s.directives;
+      var html = '';
+      html += '<div class="tiles">' +
+        tile('Kadar pematuhan', pct(t.complianceRate), 'Selesai ikut masa', 'hero-tile') +
+        tile('Jumlah tugasan', t.total, fmtDate(s.period.from) + ' - ' + fmtDate(s.period.to)) +
+        tile('Selesai ikut masa', t.onTime, '', 'green') +
+        tile('Selesai lewat', t.completedLate, '', 'orange') +
+        tile('Belum selesai', t.pending, '', 'amber') +
+        tile('Lewat', t.late, 'Tiada laporan selepas tarikh akhir', 'red') +
+        '</div>';
+
+      html += '<div class="grid two">';
+
+      // Per department
+      html += '<div class="panel"><div class="panel-head"><h2>Prestasi Jabatan</h2></div><div class="table-wrap"><table><thead><tr>' +
+        '<th>Jabatan</th><th class="r">Jumlah</th><th class="r">Ikut masa</th><th class="r">Lewat siap</th><th class="r">Lewat</th><th style="min-width:110px">Pematuhan</th>' +
+        '</tr></thead><tbody>' +
+        (s.byUnit.length ? s.byUnit.map(function (u) {
+          return '<tr><td>' + esc(u.unitName) + '</td><td class="r num">' + u.total + '</td><td class="r num">' + u.onTime + '</td><td class="r num">' + u.completedLate + '</td><td class="r num">' + u.late + '</td><td>' + complianceBar(u.complianceRate) + '</td></tr>';
+        }).join('') : '<tr><td colspan="6" class="empty">Tiada tugasan dalam tempoh ini.</td></tr>') +
+        '</tbody></table></div></div>';
+
+      // YDP directives + issues
+      html += '<div class="stack">' +
+        '<div class="panel"><div class="panel-head"><h2>Arahan YDP</h2><span class="badge b-ydp">ARAHAN YDP</span></div>' +
+        '<div class="tiles" style="grid-template-columns:repeat(4,minmax(0,1fr));margin:0">' +
+        tile('Jumlah', d.total) + tile('Ikut masa', d.onTime, '', 'green') + tile('Belum', d.pending, '', 'amber') + tile('Lewat', d.late, '', 'red') +
+        '</div></div>' +
+        '<div class="panel"><div class="panel-head"><h2>Isu Susulan</h2><button type="button" class="btn sm" data-tab="issues">Lihat semua</button></div>' +
+        '<div class="meta" style="margin:0 0 10px">' + badge('BELUM DIAMBIL TINDAKAN: ' + s.issues.open, 'red') + badge('DALAM TINDAKAN: ' + s.issues.inProgress, 'amber') + badge('SELESAI: ' + s.issues.resolved, 'green') + '</div>' +
+        list(s.issues.openList.slice(0, 5), issueSummary, 'Tiada isu terbuka.') +
+        '</div></div>';
+
+      // Late and due soon
+      html += '<div class="panel"><div class="panel-head"><h2>Tugasan Lewat</h2><span class="muted small">' + s.lateTasks.length + ' tugasan</span></div>' +
+        list(s.lateTasks.slice(0, 10), taskItem, 'Tiada tugasan lewat. Syabas!') + '</div>';
+      html += '<div class="panel"><div class="panel-head"><h2>Tamat Dalam 24 Jam</h2><span class="muted small">' + s.dueSoon.length + ' tugasan</span></div>' +
+        list(s.dueSoon.slice(0, 10), taskItem, 'Tiada tugasan akan tamat dalam 24 jam.') + '</div>';
+
+      // Officers
+      html += '<div class="panel"><div class="panel-head"><h2>Prestasi Pegawai</h2></div><div class="table-wrap"><table><thead><tr>' +
+        '<th>Pegawai</th><th class="r">Jumlah</th><th class="r">Lewat</th><th class="r">Belum</th><th style="min-width:140px">Pematuhan</th></tr></thead><tbody>' +
+        (s.byOfficer.length ? s.byOfficer.slice(0, 15).map(function (o) {
+          return '<tr><td>' + esc(o.name) + '<div class="muted small">' + esc(o.unitName) + '</div></td><td class="r num">' + o.total + '</td><td class="r num">' + o.late + '</td><td class="r num">' + o.pending + '</td><td>' + complianceBar(o.complianceRate) + '</td></tr>';
+        }).join('') : '<tr><td colspan="5" class="empty">Tiada data.</td></tr>') +
+        '</tbody></table></div></div>';
+
+      // Sites most often missed + recent reports
+      html += '<div class="stack">' +
+        '<div class="panel"><div class="panel-head"><h2>Lokasi Kerap Terlepas</h2></div>' +
+        list(s.topMissedSites, function (x) {
+          return '<div class="item"><div class="item-head"><div class="item-title">' + esc(x.siteName) + '</div><div>' + badge('LEWAT: ' + x.missed, 'red') + ' ' + badge('SIAP LEWAT: ' + x.completedLate, 'orange') + '</div></div></div>';
+        }, 'Tiada lokasi yang terlepas pemantauan.') + '</div>' +
+        '<div class="panel"><div class="panel-head"><h2>Laporan Terkini</h2><span class="muted small">' + s.inspections + ' laporan dalam tempoh ini</span></div>' +
+        list(s.recentReports.slice(0, 5), function (r) {
+          return '<div class="item click" data-action="open-task" data-id="' + esc(r.taskId) + '" tabindex="0"><div class="item-head"><div class="item-title">' + esc(r.siteName || '-') + '</div>' + conditionBadge(r.condition) + '</div>' +
+            '<div class="meta"><span>' + esc(r.officerName) + '</span><span>' + fmt(r.submittedAt) + '</span></div></div>';
+        }, 'Tiada laporan dalam tempoh ini.') + '</div></div>';
+
+      html += '</div>';
+      $('dash-body').innerHTML = html;
+      stamp();
+    }
+
+    // ------------------------------------------------------------------ Tugasan
+
+    function loadTasks() {
+      var params = { limit: 500 };
+      if ($('task-status').value) params.status = $('task-status').value;
+      if ($('task-from').value) params.from = $('task-from').value;
+      if ($('task-to').value) params.to = $('task-to').value;
+      if (seesAllUnits() && $('task-unit').value) params.unitId = $('task-unit').value;
+      call('tasks.list', params).then(function (rows) {
+        state.tasks = rows || [];
+        renderTasks();
+        stamp();
+      }).catch(function (e) {
+        $('tasks-body').innerHTML = '<p class="error">' + esc(e.message) + '</p>';
+      });
+    }
+
+    function renderTasks() {
+      var q = $('task-search').value.trim().toLowerCase();
+      var rows = state.tasks.filter(function (t) {
+        if (!q) return true;
+        return [t.title, t.siteName, t.locationDescription, t.assignedToName, t.category].join(' ').toLowerCase().indexOf(q) !== -1;
+      });
+      if (!rows.length) {
+        $('tasks-body').innerHTML = '<div class="panel empty">Tiada tugasan untuk tapisan ini.</div>';
+        return;
+      }
+      $('tasks-body').innerHTML = '<div class="panel"><div class="panel-head"><h2>Senarai Tugasan</h2><span class="muted small">' + rows.length + ' tugasan' + (state.tasks.length >= 500 ? ' (500 terkini sahaja - sila kecilkan julat tarikh)' : '') + '</span></div>' +
+        '<div class="table-wrap"><table><thead><tr><th>Tarikh akhir</th><th>Tugasan</th><th>Lokasi</th><th>Pegawai</th><th>Status</th></tr></thead><tbody>' +
+        rows.map(function (t) {
+          return '<tr class="click" data-action="open-task" data-id="' + esc(t.id) + '" tabindex="0">' +
+            '<td class="num" style="white-space:nowrap">' + fmt(t.dueDate) + '</td>' +
+            '<td><strong>' + esc(t.title) + '</strong>' + ydpTag(t) + (t.category ? '<div class="muted small">' + esc(t.category) + '</div>' : '') + '</td>' +
+            '<td>' + esc(t.siteName || t.locationDescription || '-') + '</td>' +
+            '<td>' + esc(t.assignedToName || '-') + '<div class="muted small">' + esc(unitName(t.unitId)) + '</div></td>' +
+            '<td>' + taskBadge(t) + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+    }
+
+    // ------------------------------------------------------------------ Butiran tugasan (modal)
+
+    function openModal(title, html) {
+      $('modal-title').textContent = title;
+      $('modal-body').innerHTML = html;
+      $('modal').hidden = false;
+      document.body.style.overflow = 'hidden';
+    }
+
+    function closeModal() {
+      $('modal').hidden = true;
+      document.body.style.overflow = '';
+    }
+
+    function conditionBadge(c) {
+      if (c === 'baik') return badge('BAIK', 'green');
+      if (c === 'sederhana') return badge('SEDERHANA', 'amber');
+      if (c === 'perlu_tindakan') return badge('PERLU TINDAKAN', 'red');
+      return c ? badge(c, 'grey') : '';
+    }
+
+    function photosHtml(urls) {
+      var ok = (urls || []).map(safeUrl).filter(Boolean);
+      if (!ok.length) return '';
+      return '<div class="photos">' + ok.map(function (u) {
+        return '<a href="' + esc(u) + '" target="_blank" rel="noopener"><img src="' + esc(u) + '" alt="Gambar laporan" loading="lazy"></a>';
+      }).join('') + '</div>';
+    }
+
+    function mapLink(lat, lng) {
+      if (lat === null || lat === undefined || lng === null || lng === undefined) return '-';
+      var u = 'https://www.google.com/maps?q=' + encodeURIComponent(lat + ',' + lng);
+      return '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(Number(lat).toFixed(5) + ', ' + Number(lng).toFixed(5)) + '</a>';
+    }
+
+    var PRIORITY = { high: 'Tinggi', medium: 'Sederhana', low: 'Rendah' };
+
+    function openTask(id) {
+      if (!id) return;
+      call('tasks.get', { id: id }).then(function (d) { renderTaskDetail(d); }).catch(function (e) { toast(e.message, true); });
+    }
+
+    function renderTaskDetail(d) {
+      var t = d.task;
+      var r = d.report;
+      var html = '';
+      html += '<div class="meta" style="margin:0">' + taskBadge(t) + ydpTag(t) + (t.priority ? badge('KEUTAMAAN ' + (PRIORITY[t.priority] || t.priority).toUpperCase(), t.priority === 'high' ? 'red' : 'grey') : '') + '</div>';
+      html += '<dl class="kv">' +
+        '<dt>Tarikh akhir</dt><dd>' + fmt(t.dueDate) + '</dd>' +
+        (t.startAt ? '<dt>Boleh dimulakan</dt><dd>' + fmt(t.startAt) + '</dd>' : '') +
+        '<dt>Lokasi</dt><dd>' + esc(t.siteName || t.locationDescription || '-') + '</dd>' +
+        '<dt>Pegawai</dt><dd>' + esc(t.assignedToName || '-') + ' <span class="muted">(' + esc(unitName(t.unitId)) + ')</span></dd>' +
+        '<dt>Sumber</dt><dd>' + (t.source === 'directive' ? 'Arahan daripada ' + esc(t.assignedByName || '-') : 'Jadual berkala') + '</dd>' +
+        (t.description ? '<dt>Keterangan</dt><dd>' + esc(t.description) + '</dd>' : '') +
+        '<dt>Syarat</dt><dd>' + (t.requirePhoto ? 'Laporan bergambar (min. ' + esc(t.minPhotos || 1) + ')' : 'Tiada gambar diperlukan') + (t.requireGps ? ', lokasi GPS' : '') + '</dd>' +
+        (t.completedAt ? '<dt>Selesai pada</dt><dd>' + fmt(t.completedAt) + '</dd>' : '') +
+        (t.completionNotes ? '<dt>Catatan</dt><dd>' + esc(t.completionNotes) + '</dd>' : '') +
+        '</dl>';
+
+      if (r) {
+        html += '<section><h3>Laporan Pemeriksaan</h3><dl class="kv">' +
+          '<dt>Keadaan</dt><dd>' + conditionBadge(r.condition) + '</dd>' +
+          '<dt>Dihantar</dt><dd>' + fmt(r.submittedAt) + ' oleh ' + esc(r.officerName) + (r.submittedLate ? ' ' + badge('LEWAT', 'orange') : '') + '</dd>' +
+          '<dt>Lokasi GPS</dt><dd>' + mapLink(r.latitude, r.longitude) +
+          (r.withinRadius === true ? ' ' + badge('DALAM KAWASAN', 'green') : '') +
+          (r.distanceMeters !== null && r.withinRadius === false ? ' ' + badge('LUAR KAWASAN (' + Math.round(r.distanceMeters) + ' m)', 'red') : '') +
+          (r.isMocked ? ' ' + badge('GPS PALSU', 'red') : '') + '</dd>' +
+          (r.address ? '<dt>Alamat</dt><dd>' + esc(r.address) + '</dd>' : '') +
+          (r.notes ? '<dt>Catatan</dt><dd>' + esc(r.notes) + '</dd>' : '') +
+          '</dl>' + photosHtml(r.photos) + '</section>';
+      }
+
+      if (d.issues && d.issues.length) {
+        html += '<section><h3>Isu Susulan</h3>' + list(d.issues, issueSummary) + '</section>';
+      }
+
+      var timeline = (t.progressUpdates || []).map(function (p) { return { at: p.timestamp, text: p.notes || p.status }; });
+      if (timeline.length) {
+        timeline.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
+        html += '<section><h3>Sejarah</h3><ul class="timeline">' + timeline.map(function (x) {
+          return '<li><span class="muted small">' + fmt(x.at) + '</span><br>' + esc(x.text) + '</li>';
+        }).join('') + '</ul></section>';
+      }
+
+      if (OPEN_STATUSES.indexOf(t.status) !== -1 && isManager() && canManageUnit(t.unitId)) {
+        html += '<section><h3>Tindakan</h3><div class="actions">' +
+          '<button type="button" class="btn" data-action="task-form" data-kind="reschedule" data-id="' + esc(t.id) + '">Jadual Semula</button>' +
+          '<button type="button" class="btn" data-action="task-form" data-kind="reassign" data-id="' + esc(t.id) + '" data-unit="' + esc(t.unitId) + '">Tukar Pegawai</button>' +
+          '<button type="button" class="btn danger" data-action="task-form" data-kind="cancel" data-id="' + esc(t.id) + '">Batal Tugasan</button>' +
+          '</div><div id="task-action-form"></div></section>';
+      }
+
+      openModal(t.title, html);
+    }
+
+    function officers() {
+      if (state.officers) return Promise.resolve(state.officers);
+      return call('users.list', { role: 'officer', activeOnly: true }).then(function (rows) {
+        state.officers = rows || [];
+        return state.officers;
+      });
+    }
+
+    function showTaskForm(kind, id, unitId) {
+      var box = $('task-action-form');
+      if (!box) return;
+      var reason = '<label>Sebab *<input id="ta-reason" required maxlength="500"></label>';
+      var title = { reschedule: 'Jadual Semula', reassign: 'Tukar Pegawai', cancel: 'Batal Tugasan' }[kind];
+      var render = function (extra) {
+        box.innerHTML = '<form class="form" id="ta-form" data-kind="' + kind + '" data-id="' + esc(id) + '" style="margin-top:12px">' + extra + reason +
+          '<p id="ta-error" class="error" hidden></p><div class="actions"><button type="submit" class="btn ' + (kind === 'cancel' ? 'danger' : 'primary') + '">' + esc(title) + '</button></div></form>';
+        var first = box.querySelector('input, select');
+        if (first) first.focus();
+      };
+      if (kind === 'reschedule') {
+        render('<label>Tarikh &amp; masa akhir baharu *<input id="ta-due" type="datetime-local" required></label>');
+      } else if (kind === 'reassign') {
+        officers().then(function (rows) {
+          var pool = rows.filter(function (o) { return !unitId || o.unitId === unitId; });
+          if (!pool.length) pool = rows;
+          render('<label>Pegawai baharu *<select id="ta-officer" required><option value="">Pilih pegawai</option>' +
+            pool.map(function (o) { return '<option value="' + esc(o.id) + '">' + esc(o.name) + ' - ' + esc(unitName(o.unitId)) + '</option>'; }).join('') +
+            '</select></label>');
+        }).catch(function (e) { toast(e.message, true); });
+      } else {
+        render('');
+      }
+    }
+
+    function localToIso(v) {
+      // "2026-12-20T17:00" typed in Malaysia time -> ISO with +08:00 offset
+      return v ? v + ':00+08:00' : '';
+    }
+
+    function submitTaskForm(form) {
+      var kind = form.getAttribute('data-kind');
+      var id = form.getAttribute('data-id');
+      var params = { id: id, reason: $('ta-reason').value.trim() };
+      var action = 'tasks.cancel';
+      if (kind === 'reschedule') {
+        action = 'tasks.reschedule';
+        params.dueDate = localToIso($('ta-due').value);
+      } else if (kind === 'reassign') {
+        action = 'tasks.reassign';
+        params.assignedTo = $('ta-officer').value;
+      }
+      if (kind === 'cancel' && !window.confirm('Batalkan tugasan ini? Pegawai akan dimaklumkan.')) return;
+      var btn = form.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      call(action, params).then(function () {
+        toast('Tugasan dikemas kini.');
+        openTask(id);
+        state.loaded.dashboard = false;
+        if (state.tab === 'tasks') loadTasks(); else state.loaded.tasks = false;
+      }).catch(function (e) {
+        btn.disabled = false;
+        showError($('ta-error'), e);
+      });
+    }
+
+    // ------------------------------------------------------------------ Isu susulan
+
+    var ISSUE_STATUS = { open: ['BELUM DIAMBIL TINDAKAN', 'red'], inProgress: ['DALAM TINDAKAN', 'amber'], resolved: ['SELESAI', 'green'] };
+    var SEVERITY = { high: ['TINGGI', 'red'], medium: ['SEDERHANA', 'amber'], low: ['RENDAH', 'grey'] };
+
+    function issueBadges(i) {
+      var s = ISSUE_STATUS[i.status] || [i.status, 'grey'];
+      var v = SEVERITY[i.severity] || [i.severity || '-', 'grey'];
+      return badge(s[0], s[1]) + ' ' + badge('KESAN ' + v[0], v[1]);
+    }
+
+    function issueSummary(i) {
+      return '<div class="item"><div class="item-head"><div class="item-title">' + esc(i.title) + '</div><div>' + issueBadges(i) + '</div></div>' +
+        '<div class="meta"><span>' + esc(i.siteName || '-') + '</span><span>' + fmt(i.createdAt) + '</span></div></div>';
+    }
+
+    var issuesCache = [];
+
+    function loadIssues() {
+      var v = $('issue-status').value;
+      var params = v ? { status: v.split(',') } : {};
+      call('issues.list', params).then(function (rows) {
+        issuesCache = rows || [];
+        renderIssues();
+        stamp();
+      }).catch(function (e) {
+        $('issues-body').innerHTML = '<p class="error">' + esc(e.message) + '</p>';
+      });
+    }
+
+    function renderIssues() {
+      $('issues-body').innerHTML = list(issuesCache, function (i) {
+        var canUpdate = canManageUnit(i.unitId) || i.assignedTo === state.user.id;
+        var last = (i.actions || []).slice(-3).reverse();
+        return '<div class="item">' +
+          '<div class="item-head"><div class="item-title">' + esc(i.title) + '</div><div>' + issueBadges(i) + '</div></div>' +
+          '<div class="meta"><span>' + esc(i.siteName || '-') + '</span><span>Dilapor: ' + esc(i.reportedByName || '-') + ', ' + fmt(i.createdAt) + '</span>' +
+          (i.assignedToName ? '<span>Tindakan: ' + esc(i.assignedToName) + '</span>' : '') +
+          (i.resolvedAt ? '<span>Selesai: ' + fmt(i.resolvedAt) + '</span>' : '') + '</div>' +
+          (i.description ? '<p style="margin:8px 0 0">' + esc(i.description) + '</p>' : '') +
+          photosHtml([i.photoUrl]) +
+          (last.length ? '<ul class="timeline" style="margin-top:10px">' + last.map(function (a) {
+            return '<li><span class="muted small">' + fmt(a.at) + ' - ' + esc(a.byName) + '</span>' + (a.note ? '<br>' + esc(a.note) : '') + '</li>';
+          }).join('') + '</ul>' : '') +
+          '<div class="actions" style="margin-top:10px">' +
+          (i.taskId ? '<button type="button" class="btn sm" data-action="open-task" data-id="' + esc(i.taskId) + '">Lihat tugasan</button>' : '') +
+          (canUpdate ? '<button type="button" class="btn sm" data-action="issue-form" data-id="' + esc(i.id) + '">Kemas kini status</button>' : '') +
+          '</div><div id="issue-form-' + esc(i.id) + '"></div></div>';
+      }, 'Tiada isu untuk tapisan ini.');
+    }
+
+    function showIssueForm(id) {
+      var i = issuesCache.filter(function (x) { return x.id === id; })[0];
+      var box = $('issue-form-' + id);
+      if (!i || !box) return;
+      box.innerHTML = '<form class="form" data-issue="' + esc(id) + '" style="margin-top:12px">' +
+        '<label>Status<select name="status">' + Object.keys(ISSUE_STATUS).map(function (k) {
+          return '<option value="' + k + '"' + (k === i.status ? ' selected' : '') + '>' + ISSUE_STATUS[k][0] + '</option>';
+        }).join('') + '</select></label>' +
+        '<label>Catatan tindakan<input name="note" maxlength="500"></label>' +
+        '<p class="error" hidden></p><div class="actions"><button type="submit" class="btn primary sm">Simpan</button></div></form>';
+    }
+
+    function submitIssueForm(form) {
+      var id = form.getAttribute('data-issue');
+      var btn = form.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      call('issues.update', { id: id, status: form.elements.status.value, note: form.elements.note.value.trim() }).then(function () {
+        toast('Isu dikemas kini.');
+        state.loaded.dashboard = false;
+        loadIssues();
+      }).catch(function (e) {
+        btn.disabled = false;
+        showError(form.querySelector('.error'), e);
+      });
+    }
+
+    // ------------------------------------------------------------------ Laporan
+
+    function loadReports() {
+      if (!$('rep-from').value) $('rep-from').value = addDays(today(), -6);
+      if (!$('rep-to').value) $('rep-to').value = today();
+      call('reports.list', { from: $('rep-from').value, to: $('rep-to').value, limit: 200 }).then(function (rows) {
+        $('reports-body').innerHTML = list(rows, function (r) {
+          return '<div class="item">' +
+            '<div class="item-head"><div class="item-title">' + esc(r.siteName || '-') + '</div><div>' + conditionBadge(r.condition) +
+            (r.submittedLate ? ' ' + badge('LEWAT', 'orange') : '') +
+            (r.withinRadius === false && r.distanceMeters !== null ? ' ' + badge('LUAR KAWASAN', 'red') : '') +
+            (r.isMocked ? ' ' + badge('GPS PALSU', 'red') : '') + '</div></div>' +
+            '<div class="meta"><span>' + esc(r.officerName) + '</span><span>' + fmt(r.submittedAt) + '</span><span>' + mapLink(r.latitude, r.longitude) + '</span>' +
+            (r.issueCount ? '<span>' + esc(r.issueCount) + ' isu</span>' : '') + '</div>' +
+            (r.notes ? '<p style="margin:8px 0 0">' + esc(r.notes) + '</p>' : '') +
+            photosHtml(r.photos) +
+            (r.taskId ? '<div class="actions" style="margin-top:10px"><button type="button" class="btn sm" data-action="open-task" data-id="' + esc(r.taskId) + '">Lihat tugasan</button></div>' : '') +
+            '</div>';
+        }, 'Tiada laporan dalam tempoh ini.');
+        stamp();
+      }).catch(function (e) {
+        $('reports-body').innerHTML = '<p class="error">' + esc(e.message) + '</p>';
+      });
+    }
+
+    // ------------------------------------------------------------------ Arahan baharu
+
+    function loadDirectiveForm() {
+      var sites = state.sites ? Promise.resolve(state.sites) : call('sites.list', {}).then(function (r) { state.sites = r || []; return state.sites; });
+      Promise.all([officers(), sites]).then(function (res) {
+        var offs = res[0];
+        $('dir-officer').innerHTML = '<option value="">Pilih pegawai</option>' + offs.map(function (o) {
+          return '<option value="' + esc(o.id) + '">' + esc(o.name) + ' - ' + esc(unitName(o.unitId)) + '</option>';
+        }).join('');
+        $('dir-site').innerHTML = '<option value="">Tiada / lain-lain</option>' + res[1].map(function (s) {
+          return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>';
+        }).join('');
+        if (!$('dir-due').value) $('dir-due').value = addDays(today(), 3) + 'T17:00';
+      }).catch(function (e) { showError($('dir-error'), e); });
+    }
+
+    function submitDirective(e) {
+      e.preventDefault();
+      var err = $('dir-error');
+      err.hidden = true;
+      var due = localToIso($('dir-due').value);
+      if (!due || new Date(due) <= new Date()) {
+        showError(err, 'Tarikh akhir mesti pada masa hadapan.');
+        return;
+      }
+      var params = {
+        title: $('dir-title').value.trim(),
+        description: $('dir-desc').value.trim(),
+        assignedTo: $('dir-officer').value,
+        dueDate: due,
+        requirePhoto: $('dir-photo').checked,
+        minPhotos: 1,
+      };
+      if ($('dir-site').value) params.siteId = $('dir-site').value;
+      if ($('dir-priority').value) params.priority = $('dir-priority').value;
+      var btn = e.target.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      call('tasks.create', params).then(function (t) {
+        btn.disabled = false;
+        toast('Arahan dihantar kepada ' + t.assignedToName + '.');
+        $('dir-title').value = '';
+        $('dir-desc').value = '';
+        state.loaded.tasks = false;
+        state.loaded.dashboard = false;
+      }).catch(function (x) {
+        btn.disabled = false;
+        showError(err, x);
+      });
+    }
+
+    // ------------------------------------------------------------------ Tugasan saya (pegawai)
+
+    function loadMyTasks() {
+      call('tasks.list', { from: addDays(today(), -30), limit: 200 }).then(function (rows) {
+        var open = rows.filter(function (t) { return OPEN_STATUSES.indexOf(t.status) !== -1; });
+        var done = rows.filter(function (t) { return OPEN_STATUSES.indexOf(t.status) === -1; });
+        open.sort(function (a, b) { return String(a.dueDate).localeCompare(String(b.dueDate)); });
+        $('mytasks-body').innerHTML =
+          '<div class="grid two"><div class="panel"><div class="panel-head"><h2>Belum Selesai</h2><span class="muted small">' + open.length + '</span></div>' + list(open, taskItem, 'Tiada tugasan tertunggak.') + '</div>' +
+          '<div class="panel"><div class="panel-head"><h2>Selesai / Ditutup (30 hari)</h2><span class="muted small">' + done.length + '</span></div>' + list(done.slice(0, 50), taskItem, 'Tiada rekod.') + '</div></div>';
+        stamp();
+      }).catch(function (e) {
+        $('mytasks-body').innerHTML = '<p class="error">' + esc(e.message) + '</p>';
+      });
+    }
+
+    // ------------------------------------------------------------------ events
+
+    $('login-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var err = $('login-error');
+      err.hidden = true;
+      var btn = e.target.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      call('auth.login', { email: $('login-email').value.trim(), password: $('login-password').value }).then(function (res) {
+        btn.disabled = false;
+        $('login-password').value = '';
+        state.token = res.token;
+        store(TOKEN_KEY, res.token);
+        signedIn(res.user);
+      }).catch(function (x) {
+        btn.disabled = false;
+        showError(err, x);
+      });
+    });
+
+    $('password-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var err = $('pw-error');
+      err.hidden = true;
+      if ($('pw-new').value !== $('pw-confirm').value) {
+        showError(err, 'Kata laluan baharu tidak sepadan.');
+        return;
+      }
+      if (passwordProblem($('pw-new').value)) {
+        showError(err, passwordProblem($('pw-new').value));
+        return;
+      }
+      call('auth.changePassword', { currentPassword: $('pw-current').value, newPassword: $('pw-new').value }).then(function () {
+        ['pw-current', 'pw-new', 'pw-confirm'].forEach(function (id) { $(id).value = ''; });
+        state.user.mustChangePassword = false;
+        toast('Kata laluan telah ditukar.');
+        signedIn(state.user);
+      }).catch(function (x) { showError(err, x); });
+    });
+
+    $('forgot-request-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      requestResetCode();
+    });
+
+    $('forgot-confirm-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var err = $('fg-confirm-error');
+      err.hidden = true;
+      var pw = $('fg-new').value;
+      if (pw !== $('fg-confirm').value) return showError(err, 'Kata laluan baharu tidak sepadan.');
+      if (passwordProblem(pw)) return showError(err, passwordProblem(pw));
+      var btn = e.target.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      call('auth.confirmReset', { email: $('fg-email').value.trim(), code: $('fg-code').value.trim(), newPassword: pw }).then(function () {
+        btn.disabled = false;
+        ['fg-code', 'fg-new', 'fg-confirm'].forEach(function (id) { $(id).value = ''; });
+        $('login-email').value = $('fg-email').value.trim();
+        showView('login');
+        toast('Kata laluan telah ditetapkan semula. Sila log masuk.');
+        $('login-password').focus();
+      }).catch(function (x) {
+        btn.disabled = false;
+        showError(err, x);
+      });
+    });
+
+    $('directive-form').addEventListener('submit', submitDirective);
+
+    $('dash-refresh').addEventListener('click', loadDashboard);
+    $('task-refresh').addEventListener('click', loadTasks);
+    $('task-search').addEventListener('input', renderTasks);
+    $('issue-refresh').addEventListener('click', loadIssues);
+    $('rep-refresh').addEventListener('click', loadReports);
+
+    document.addEventListener('submit', function (e) {
+      if (e.target.id === 'ta-form') {
+        e.preventDefault();
+        submitTaskForm(e.target);
+      } else if (e.target.hasAttribute('data-issue')) {
+        e.preventDefault();
+        submitIssueForm(e.target);
+      }
+    });
+
+    document.addEventListener('click', function (e) {
+      var tabBtn = e.target.closest('[data-tab]');
+      if (tabBtn) {
+        openTab(tabBtn.getAttribute('data-tab'));
+        return;
+      }
+      var el = e.target.closest('[data-action]');
+      if (!el) {
+        if (e.target === $('modal')) closeModal();
+        return;
+      }
+      var action = el.getAttribute('data-action');
+      if (action === 'logout') {
+        var token = state.token;
+        signedOut();
+        if (token) {
+          google.script.run.api({ action: 'auth.logout', token: token, params: {} });
+        }
+      } else if (action === 'show-forgot') {
+        showForgot();
+      } else if (action === 'show-login') {
+        showView('login');
+      } else if (action === 'forgot-resend') {
+        $('forgot-request-form').hidden = false;
+        $('forgot-confirm-form').hidden = true;
+      } else if (action === 'close-modal') {
+        closeModal();
+      } else if (action === 'open-task') {
+        openTask(el.getAttribute('data-id'));
+      } else if (action === 'task-form') {
+        showTaskForm(el.getAttribute('data-kind'), el.getAttribute('data-id'), el.getAttribute('data-unit'));
+      } else if (action === 'issue-form') {
+        showIssueForm(el.getAttribute('data-id'));
+      }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !$('modal').hidden) closeModal();
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-action="open-task"]') && e.target.tagName !== 'BUTTON') {
+        e.preventDefault();
+        openTask(e.target.getAttribute('data-id'));
+      }
+    });
+
+    // ------------------------------------------------------------------ start
+
+    state.token = load(TOKEN_KEY);
+    if (!state.token) {
+      showView('login');
+    } else {
+      call('auth.me', {}).then(function (user) {
+        if (!user) return signedOut();
+        signedIn(user);
+      }).catch(function () { signedOut(); });
+    }
+  })();
+</script>

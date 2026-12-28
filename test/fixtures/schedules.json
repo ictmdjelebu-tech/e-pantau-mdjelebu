@@ -1,0 +1,60 @@
+[
+  {
+    "id": "43a95497895a4c159e03",
+    "title": "Pemantauan Pasar Awam",
+    "category": "Pasar Awam",
+    "description": null,
+    "siteId": "815deeb2f22340c78da4",
+    "siteName": "Pasar Awam Kuala Klawang",
+    "unitId": "7ec34e8894944ddbbc2a",
+    "assignedTo": "c29593e816014cb0905e",
+    "assignedToName": "Siti binti Hassan",
+    "frequency": "weekly",
+    "daysOfWeek": [
+      2,
+      5
+    ],
+    "dayOfMonth": 1,
+    "dueTime": "12:00",
+    "startDate": "2026-10-26",
+    "endDate": null,
+    "requirePhoto": true,
+    "minPhotos": 1,
+    "requireGps": true,
+    "priority": "medium",
+    "isActive": true,
+    "createdBy": "401186725f0c497e8a61",
+    "createdByName": "Ketua Jabatan Kesihatan",
+    "createdAt": "2026-10-26T02:00:00.069Z",
+    "updatedAt": "2026-10-26T02:00:00.069Z"
+  },
+  {
+    "id": "78dc122bf9f041a69bd1",
+    "title": "Pemeriksaan Tandas Awam",
+    "category": "Tandas Awam",
+    "description": null,
+    "siteId": "8825b91d16d247beb55b",
+    "siteName": "Tandas Awam Kuala Klawang",
+    "unitId": "7ec34e8894944ddbbc2a",
+    "assignedTo": "c575907fbd0e4eaa9890",
+    "assignedToName": "Ahmad bin Ali",
+    "frequency": "weekly",
+    "daysOfWeek": [
+      1,
+      4
+    ],
+    "dayOfMonth": 1,
+    "dueTime": "17:00",
+    "startDate": "2026-10-26",
+    "endDate": null,
+    "requirePhoto": true,
+    "minPhotos": 1,
+    "requireGps": true,
+    "priority": "medium",
+    "isActive": true,
+    "createdBy": "401186725f0c497e8a61",
+    "createdByName": "Ketua Jabatan Kesihatan",
+    "createdAt": "2026-10-26T02:00:00.069Z",
+    "updatedAt": "2026-10-26T02:00:00.069Z"
+  }
+]

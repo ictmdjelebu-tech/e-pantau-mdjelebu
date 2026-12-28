@@ -1,0 +1,30 @@
+[
+  {
+    "id": "815deeb2f22340c78da4",
+    "name": "Pasar Awam Kuala Klawang",
+    "category": "Pasar Awam",
+    "address": "Jalan Besar, Kuala Klawang",
+    "latitude": 2.9419,
+    "longitude": 102.0712,
+    "radiusMeters": 200,
+    "unitId": "7ec34e8894944ddbbc2a",
+    "notes": null,
+    "isActive": true,
+    "createdAt": "2026-10-26T02:00:00.068Z",
+    "updatedAt": "2026-10-26T02:00:00.068Z"
+  },
+  {
+    "id": "8825b91d16d247beb55b",
+    "name": "Tandas Awam Kuala Klawang",
+    "category": "Tandas Awam",
+    "address": "Pekan Kuala Klawang, Jelebu",
+    "latitude": 2.9406,
+    "longitude": 102.0706,
+    "radiusMeters": 200,
+    "unitId": "7ec34e8894944ddbbc2a",
+    "notes": null,
+    "isActive": true,
+    "createdAt": "2026-10-26T02:00:00.068Z",
+    "updatedAt": "2026-10-26T02:00:00.068Z"
+  }
+]
